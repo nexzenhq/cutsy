@@ -52,7 +52,11 @@ export const startSnapshot = () => {
 		invalidateResources("snapshot:");
 		void refreshSnapshot();
 	});
+	window.addEventListener("blur", () =>
+		document.documentElement.toggleAttribute("data-away", true),
+	);
 	window.addEventListener("focus", () => {
+		document.documentElement.removeAttribute("data-away");
 		invalidateResources("snapshot:");
 		void refreshSnapshot();
 	});
