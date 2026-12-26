@@ -337,6 +337,14 @@ export class Pipeline {
 					rangeStart: range.start,
 					rangeEnd: range.end,
 				};
+				const loudnessTask = this.media.loudness(
+					source,
+					signal,
+					range.start,
+					range.duration,
+				);
+				// Awaited after transcription, so a failure must not go unhandled until then.
+				void loudnessTask.catch(() => {});
 				let words: Word[];
 				try {
 					words = await this.transcripts.load(job, source, folder, duration, signal);
@@ -347,12 +355,7 @@ export class Pipeline {
 				job.options = this.store.job(job.id)?.options ?? originalOptions;
 				if (Number(job.checkpoint.doneBlocks ?? 0) <= blockIndex) {
 					this.update(job, "Measuring audio reactions", 55);
-					const loudness = await this.media.loudness(
-						source,
-						signal,
-						range.start,
-						range.duration,
-					);
+					const loudness = await loudnessTask;
 					const spoken = relativeWords(words, range.start, range.end);
 					const wanted = job.options.maxClips - this.store.clips(job.id).length;
 					const maxClips = Math.ceil(wanted / (blocks.length - blockIndex));

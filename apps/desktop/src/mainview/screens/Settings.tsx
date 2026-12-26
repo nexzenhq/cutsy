@@ -67,7 +67,7 @@ const TOOL_NAMES: Record<string, string> = {
 	"speech-ar": "Arabic",
 	ffmpeg: "FFmpeg",
 	ffprobe: "FFprobe",
-	sherpa: "Speech engine",
+	onnxruntime: "Speech engine",
 	"yt-dlp": "Video downloader",
 	deno: "Deno",
 	"face-detector": "Face detector",

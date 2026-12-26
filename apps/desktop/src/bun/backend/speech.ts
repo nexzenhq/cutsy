@@ -1,20 +1,15 @@
-import { dirname, join } from "node:path";
-import { z } from "zod";
-import { run } from "./process";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import { decodeSpeech } from "./recognizer";
+import type { AudioSpan, Decode, SpeechResult } from "./recognizer";
 import type { Media } from "./media";
 import type { Tools } from "./tools";
 import type { Word } from "../../shared/model";
 
 const RATE = 16000;
 const HOP = 800;
-
-const resultSchema = z.object({
-	text: z.string(),
-	tokens: z.array(z.string()),
-	timestamps: z.array(z.number()),
-	durations: z.array(z.number()).optional(),
-});
-
+/** One chunk decoding and one queued, so the recognizer never waits for the next one. */
+const IN_FLIGHT = 2;
 /** Streaming 16-bit LE PCM accumulator computing RMS or dB per fixed sample window. */
 class PCMWindow {
 	private lowByte: number | undefined;
@@ -52,13 +47,20 @@ class PCMWindow {
 	}
 }
 
+/** Collects frame levels and keeps the PCM, so chunks can be cut without decoding again. */
 export class SpeechFrames {
 	private readonly acc = new PCMWindow(HOP, Math.sqrt);
+	private readonly parts: Uint8Array[] = [];
 	push(bytes: Uint8Array) {
 		this.acc.push(bytes);
+		this.parts.push(bytes);
 	}
 	result() {
-		return { frames: this.acc.values, samples: this.acc.samples };
+		return {
+			frames: this.acc.values,
+			samples: this.acc.samples,
+			pcm: Buffer.concat(this.parts),
+		};
 	}
 }
 
@@ -192,7 +194,7 @@ export class Speech {
 	constructor(
 		readonly tools: Tools,
 		readonly media: Media,
-		readonly runner: typeof run = run,
+		readonly decode: Decode = decodeSpeech,
 	) {}
 
 	async transcribe(
@@ -217,10 +219,11 @@ export class Speech {
 			endAt - startAt,
 		);
 		signal.throwIfAborted();
+		const file = join(folder, `speech-${crypto.randomUUID()}.pcm`);
+		const chunks: { offset: number; boundary: number; span: AudioSpan | null }[] = [];
 		for (const [a, b] of quietChunks(analysis.frames, analysis.samples)) {
 			if (startAt + b / RATE <= resumeAt) continue;
 			const offset = Math.max(startAt + a / RATE, resumeAt);
-			signal.throwIfAborted();
 			const boundary = Math.min(endAt, startAt + b / RATE);
 			const length = boundary - offset;
 			if (length <= 0) continue;
@@ -233,38 +236,52 @@ export class Speech {
 			const rms = Math.sqrt(
 				levels.reduce((sum, v) => sum + v * v, 0) / Math.max(1, levels.length),
 			);
-			if (length < 0.3 || rms < 0.003) {
-				onChunk(words, Math.min(duration, boundary));
-				continue;
+			const silent = length < 0.3 || rms < 0.003;
+			chunks.push({
+				offset,
+				boundary,
+				span: silent
+					? null
+					: {
+							file,
+							start: Math.round((offset - startAt) * RATE),
+							samples: Math.round(length * RATE),
+						},
+			});
+		}
+		const stop = new AbortController();
+		const laneSignal = AbortSignal.any([signal, stop.signal]);
+		const heard: (SpeechResult | null)[] = [];
+		let next = 0;
+		let emitted = 0;
+		const lane = async () => {
+			while (next < chunks.length) {
+				laneSignal.throwIfAborted();
+				const index = next++;
+				const { span } = chunks[index]!;
+				heard[index] = span && (await this.decode(this.tools, spoken, span, laneSignal));
+				laneSignal.throwIfAborted();
+				// Chunks can finish in any order; words and resume progress must stay in order.
+				for (; heard[emitted] !== undefined; emitted++) {
+					const { offset, boundary } = chunks[emitted]!;
+					const result = heard[emitted];
+					if (result)
+						words.push(...timedWords(result.tokens, result.timestamps, offset, boundary));
+					onChunk(words, Math.min(duration, boundary));
+				}
 			}
-			const releaseModel = this.tools.use?.(`speech-${spoken}`);
-			let releaseRecognizer: (() => void) | undefined;
+		};
+		try {
+			if (chunks.some((chunk) => chunk.span)) await Bun.write(file, analysis.pcm);
+			const lanes = Array.from({ length: IN_FLIGHT }, lane);
 			try {
-				releaseRecognizer = this.tools.use?.("sherpa");
-				const modelDir = dirname(this.tools.path(`speech-${spoken}`));
-				const wav = join(folder, "speech-chunk.wav");
-				await this.media.audio(source, wav, signal, offset, length);
-				const args = [
-					this.tools.path("sherpa"),
-					"--print-args=false",
-					"--num-threads=2",
-					`--tokens=${join(modelDir, "tokens.txt")}`,
-					"--model-type=nemo_transducer",
-					...["encoder", "decoder", "joiner"].map(
-						(name) => `--${name}=${join(modelDir, `${name}.int8.onnx`)}`,
-					),
-					wav,
-				];
-				const { stdout } = await this.runner(args, { signal, timeout: 300000 });
-				const result = resultSchema.parse(JSON.parse(stdout.trim()));
-				words.push(
-					...timedWords(result.tokens, result.timestamps, offset, offset + length),
-				);
-				onChunk(words, Math.min(duration, boundary));
+				await Promise.all(lanes);
 			} finally {
-				releaseRecognizer?.();
-				releaseModel?.();
+				stop.abort();
+				await Promise.allSettled(lanes);
 			}
+		} finally {
+			await rm(file, { force: true });
 		}
 		signal.throwIfAborted();
 		return finishWords(words);

@@ -43,6 +43,7 @@
 		"@vitejs/plugin-react": "^5.2.0",
 		"concurrently": "^9.2.5",
 		"jsdom": "^31.0.1",
+		"onnxruntime-common": "1.31.1",
 		"oxfmt": "^0.83.0",
 		"oxlint": "^1.98.0",
 		"tailwindcss": "^4.3.3",

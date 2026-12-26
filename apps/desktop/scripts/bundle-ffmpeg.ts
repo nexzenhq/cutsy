@@ -95,8 +95,12 @@ for (const [name, folder] of packages) {
 		/license|copying|notice|copyright/i.test(file),
 	);
 	for (const notice of notices)
-		if (Bun.file(join(folder, notice)).size < 1000000)
+		if (Bun.file(join(folder, notice)).size < 1000000) {
 			copyFileSync(join(folder, notice), join(sourceDir, notice));
+			// Permissive licences want their notice to travel with the binaries.
+			mkdirSync(join(stage, "licenses", name), { recursive: true });
+			copyFileSync(join(folder, notice), join(stage, "licenses", name, notice));
+		}
 	const url = formula.match(/^\s*url "([^"]+)"/m)?.[1];
 	const expected = formula.match(/^\s*sha256 "([a-f0-9]{64})"/m)?.[1];
 	const revision = formula.match(/revision: "([a-f0-9]{40})"/)?.[1];
@@ -154,31 +158,56 @@ await Bun.write(
 	"Cutsy ffmpeg 8.0.1 GPLv3 distribution. GPL dependency source archives, permissive dependency source pins, installed Homebrew formula build recipes for dynamic dependencies, configure output and config.h are included here. macOS system libraries are supplied by the OS. The binaries were relocated to @loader_path and ad-hoc signed by scripts/bundle-ffmpeg.ts in the Cutsy source. No nonfree flags. Build ffmpeg with --enable-gpl --enable-version3 --enable-libass --enable-libx264 --enable-libdav1d --enable-libzimg --enable-videotoolbox --enable-audiotoolbox --enable-openssl --disable-doc --disable-debug --disable-ffplay --disable-shared --enable-static. Dependency .rb recipes contain the corresponding source build instructions and patches.\n",
 );
 mkdirSync("assets/tools", { recursive: true });
-const destination = "assets/tools/ffmpeg-8.0.1-macos-arm64.tar.gz";
+const version = "8.0.1-cutsy-3";
+const name = `ffmpeg-${version}-macos-arm64`;
+const destination = `assets/tools/${name}.tar.zst`;
 const archive = destination + ".candidate";
+// The GPL lets the source sit next to the binaries instead of inside them, which keeps ~150 MB out
+// of the app. Upload both archives to the `tools` release together.
+const sourceArchive = `${name}-source.tar.gz`;
+const sourceURL = `https://github.com/nexzenhq/cutsy/releases/download/tools/${sourceArchive}`;
+await Bun.write(
+	join(stage, "SOURCE.txt"),
+	`The complete corresponding source for these GPLv3 binaries is at:\n${sourceURL}\n`,
+);
+const tar = join(stage, "ffmpeg.tar");
 await run([
 	"/usr/bin/tar",
-	"-czf",
-	archive,
+	"-cf",
+	tar,
 	"-C",
 	stage,
 	"bin",
 	"lib",
-	"source",
+	"licenses",
 	"LICENSE",
+	"SOURCE.txt",
 	"BUILD-CONFIG.txt",
+]);
+await Bun.write(
+	archive,
+	await Bun.zstdCompress(await Bun.file(tar).bytes(), { level: 19 }),
+);
+rmSync(tar);
+await run([
+	"/usr/bin/tar",
+	"-czf",
+	join("assets/tools", sourceArchive),
+	"-C",
+	stage,
+	"source",
 ]);
 const hash = createHash("sha256")
 	.update(await Bun.file(archive).bytes())
 	.digest("hex");
 const manifest = (await Bun.file("assets/tool-manifest.json").json()) as Artifact[];
 const common = {
-	version: "8.0.1-cutsy-2",
-	url: "bundle:ffmpeg-8.0.1-macos-arm64.tar.gz",
+	version,
+	url: `bundle:${name}.tar.zst`,
 	sha256: hash,
-	archive: "tar.gz" as const,
+	archive: "tar.zst" as const,
 	license: "GPL-3.0-or-later; dependency licenses included",
-	source: "bundled source/ directory",
+	source: sourceURL,
 };
 for (const id of ["ffmpeg", "ffprobe"]) {
 	const artifact = { ...common, id, entry: `bin/${id}` };

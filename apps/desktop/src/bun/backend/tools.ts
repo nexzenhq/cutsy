@@ -4,15 +4,17 @@ import {
 	createWriteStream,
 	existsSync,
 	mkdirSync,
+	readFileSync,
 	readdirSync,
 	renameSync,
 	rmSync,
 	statSync,
 } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
+import { createZstdDecompress } from "node:zlib";
 import { run } from "./process";
 import type { Store } from "./store";
 import type { InstallState } from "../../shared/model";
@@ -38,7 +40,7 @@ export interface Artifact {
 	version: string;
 	url: string;
 	sha256: string;
-	archive: "tar.bz2" | "tar.gz" | "zip" | "raw";
+	archive: "tar" | "tar.bz2" | "tar.gz" | "tar.zst" | "zip" | "raw";
 	entry: string;
 	license: string;
 	source: string;
@@ -72,6 +74,16 @@ export const sha256 = async (path: string) => {
 };
 
 const installing = new Set<string>();
+/** Tools older versions installed that nothing uses anymore. */
+const RETIRED = new Set(["sherpa"]);
+
+const installedArtifact = (folder: string) => {
+	try {
+		return JSON.parse(readFileSync(join(folder, "artifact.json"), "utf8")) as Artifact;
+	} catch {
+		return undefined;
+	}
+};
 
 export class Tools {
 	private statusCache?: { at: number; value: Record<string, boolean> };
@@ -113,6 +125,17 @@ export class Tools {
 		return () => rmSync(lease, { recursive: true, force: true });
 	}
 
+	/**
+	 * Drops tools Cutsy no longer uses, and leases left behind by a killed process, which would block
+	 * updates to that tool.
+	 */
+	clearLeftovers() {
+		if (!existsSync(this.dir())) return;
+		for (const name of readdirSync(this.dir()))
+			if (name.includes(".use-") || RETIRED.has(name))
+				rmSync(join(this.dir(), name), { recursive: true, force: true });
+	}
+
 	remove(id: string) {
 		const release = this.lock(id);
 		try {
@@ -139,20 +162,57 @@ export class Tools {
 
 	path(id: string): string {
 		const a = this.artifact(id);
-		const found = this.artifacts
-			.filter((item) => item.sha256 === a.sha256)
-			.map((item) => join(this.dir(), item.id, a.entry))
-			.find((p) => this.complete(a, p));
+		const found = this.current(a) ?? this.outdated(a);
 		if (!found) throw new Error(`Install ${id} in first-run setup`);
 		return found;
+	}
+
+	/** Tools that share one download can live in either tool's folder. */
+	private folders(a: Artifact) {
+		return this.artifacts
+			.filter((item) => item.sha256 === a.sha256)
+			.map((item) => join(this.dir(), item.id));
+	}
+
+	private current(a: Artifact) {
+		return this.folders(a)
+			.map((folder) => join(folder, a.entry))
+			.find((entry) => this.complete(a, entry));
+	}
+
+	/** An app update can pin a download with another layout; the installed one works until then. */
+	private outdated(a: Artifact) {
+		return this.folders(a)
+			.map((folder) => {
+				const installed = installedArtifact(folder);
+				return installed && join(folder, dirname(installed.entry), basename(a.entry));
+			})
+			.find((entry) => entry !== undefined && this.complete(a, entry));
+	}
+
+	/** Replaces installed tools the manifest has moved past, keeping the old one if that fails. */
+	async refresh() {
+		for (const a of this.artifacts) {
+			const installed = installedArtifact(join(this.dir(), a.id));
+			if (!installed || installed.sha256 === a.sha256) continue;
+			this.store.event("Updating tool", a.id);
+			try {
+				// A tool sharing this download may have just brought the new build with it.
+				if (this.current(a)) this.remove(a.id);
+				else await this.installTracked(a.id);
+			} catch (error) {
+				console.error(`Could not update ${a.id}: ${describeError(error)}`);
+			}
+		}
 	}
 
 	private complete(a: Artifact, entry: string) {
 		if (!existsSync(entry) || !statSync(entry).isFile()) return false;
 		if (!a.id.startsWith("speech-")) return true;
+		const files = readdirSync(dirname(entry));
 		return ["encoder", "decoder", "joiner"].every((n) => {
-			const p = join(dirname(entry), `${n}.int8.onnx`);
-			return existsSync(p) && statSync(p).isFile() && statSync(p).size > 0;
+			const file = files.find((f) => f.startsWith(`${n}.`) && f.endsWith(".onnx"));
+			return file && statSync(join(dirname(entry), file)).size > 0;
 		});
 	}
 
@@ -208,6 +268,22 @@ export class Tools {
 		if (a.archive === "raw") {
 			mkdirSync(join(stage, a.entry, ".."), { recursive: true });
 			await this.write(join(stage, a.entry), Bun.file(part));
+			return;
+		}
+		if (a.archive === "tar.zst") {
+			// Not every Windows 10 `tar` reads zstd, so unpack that layer here.
+			const tar = `${part}.tar`;
+			try {
+				await pipeline(
+					createReadStream(part),
+					createZstdDecompress(),
+					createWriteStream(tar),
+					{ signal },
+				);
+				await this.extract({ ...a, archive: "tar" }, tar, stage, signal);
+			} finally {
+				rmSync(tar, { force: true });
+			}
 			return;
 		}
 		const zip = a.archive === "zip";
