@@ -18,9 +18,11 @@ import { Media } from "./media";
 import { SourceCamera, findCamera } from "./camera";
 import { capPlaces, graph as splitGraph, planSplit } from "./split";
 import { run } from "./process";
+import { performanceOf, reserve, type Cost } from "./resources";
 import type { Tools } from "./tools";
 import { argv } from "./util";
 import type { Clip, Word } from "../../shared/model";
+import type { Performance } from "../../shared/performance";
 
 const filterPath = (path: string) =>
 	path
@@ -41,6 +43,18 @@ const HW_ENCODERS: Record<string, string[][]> = {
 const SW_ENCODER = argv("-c:v libx264 -preset veryfast -crf 21");
 let cachedHwEncoder: string[] | null | undefined;
 let hwFailures = 0;
+/** ffmpeg threads per stage while throttled. */
+const THROTTLED_THREADS = "2";
+
+/** Decoded frames take most of the memory, so it grows with the size of the source video. */
+export const renderCost = (
+	{ hardwareAcceleration }: Performance,
+	pixels = 1920 * 1080,
+): Cost => ({
+	ram: 200 + 300 * Math.max(1, pixels / (1920 * 1080)),
+	vram: hardwareAcceleration && process.platform !== "darwin" ? 200 : 0,
+	render: true,
+});
 
 export class Renderer {
 	constructor(
@@ -198,10 +212,14 @@ export class Renderer {
 				last = `ve${i}`;
 			}
 		}
+		const settings = performanceOf(this.tools.store);
+		const { throttled } = settings;
+		const threads = throttled ? ["-threads", THROTTLED_THREADS] : [];
 		const common = [
 			this.tools.path("ffmpeg"),
 			"-hide_banner",
 			"-y",
+			...(throttled ? ["-filter_complex_threads", THROTTLED_THREADS, ...threads] : []),
 			"-ss",
 			String(clip.start),
 			"-i",
@@ -232,15 +250,21 @@ export class Renderer {
 					Math.min(99, (Number(m[1]) / 1000000 / (clip.end - clip.start)) * 100),
 				);
 		};
+		const release = await reserve(
+			this.tools.store,
+			renderCost(settings, sourceInfo.width * sourceInfo.height),
+			signal,
+		);
 		try {
-			const candidates =
-				this.runner === run && cachedHwEncoder !== undefined
+			const candidates = !settings.hardwareAcceleration
+				? []
+				: this.runner === run && cachedHwEncoder !== undefined
 					? cachedHwEncoder
 						? [cachedHwEncoder]
 						: []
 					: (HW_ENCODERS[process.platform] ?? []);
 			const encode = (encoder: string[]) =>
-				this.runner([...common, ...encoder, temporary], {
+				this.runner([...common, ...encoder, ...threads, temporary], {
 					signal,
 					onLine: progress,
 					timeout: 600000,
@@ -285,6 +309,7 @@ export class Renderer {
 			renameSync(temporary, output);
 			return output;
 		} finally {
+			release();
 			rmSync(temporaryCover, { force: true });
 			rmSync(temporary, { force: true });
 		}

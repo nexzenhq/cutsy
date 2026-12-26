@@ -1,10 +1,14 @@
 import { availableParallelism } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import type { Performance } from "../../shared/performance";
+import { performanceOf, reserve, yieldToOtherApps, type Cost } from "./resources";
 import type { Tools } from "./tools";
+import { abortable } from "./util";
 
-/** Without a usable GPU the model runs on the CPU, leaving two cores for rendering and the UI. */
+/** On the CPU, leave two cores for rendering and the UI. */
 const THREADS = Math.max(1, Math.min(4, availableParallelism() - 2));
+const THROTTLED_THREADS = Math.min(2, THREADS);
 /** Keeps the model loaded between blocks and live windows, then gives the memory back. */
 const IDLE_MS = 30000;
 const DECODE_TIMEOUT_MS = 300000;
@@ -49,18 +53,21 @@ export class Recognizer {
 	private ended = false;
 	readonly closed: Promise<void>;
 
-	constructor(
-		command: string[],
-		onClosed: () => void,
-		readonly onGPU = false,
-	) {
+	constructor(command: string[], onClosed: () => void) {
 		this.proc = Bun.spawn(command, {
 			stdin: "pipe",
 			stdout: "pipe",
 			stderr: "pipe",
 			windowsHide: true,
 		});
+		yieldToOtherApps(this.proc.pid);
 		this.closed = this.watch().finally(onClosed);
+		this.stopWhenIdle();
+	}
+
+	private stopWhenIdle() {
+		clearTimeout(this.idle);
+		this.idle = setTimeout(() => this.stop(), IDLE_MS);
 	}
 
 	private async watch() {
@@ -124,9 +131,14 @@ export class Recognizer {
 			if (!this.pending.size) {
 				// Nobody else needs the chunks a cancelled job left behind, so stop the work at once.
 				if (signal.aborted) this.stop();
-				else this.idle = setTimeout(() => this.stop(), IDLE_MS);
+				else this.stopWhenIdle();
 			}
 		}
+	}
+
+	/** Gives the model's memory back early, unless a chunk still needs it. */
+	stopIfIdle() {
+		if (!this.pending.size) this.stop();
 	}
 
 	/** The process died by itself instead of being stopped. */
@@ -144,21 +156,75 @@ export class Recognizer {
 	}
 }
 
-const recognizers = new Map<string, Recognizer>();
-/** Cleared when a graphics driver takes the recognizer down, so the rest runs on the CPU. */
+const recognizers = new Map<string, Promise<Recognizer>>();
+const open = new Set<Recognizer>();
+/** Cleared when the GPU or its driver fails, so the rest runs on the CPU. */
 let trustGPU = true;
 const installs = new Map<string, Promise<void>>();
 
-/** An update can bring a new engine or model build; fetch it instead of failing the job. */
-const ensureInstalled = async (tools: Tools, id: string) => {
+const isInstalled = (tools: Tools, id: string) => {
 	try {
 		tools.path(id);
+		return true;
 	} catch {
-		const install =
-			installs.get(id) ?? tools.installTracked(id).finally(() => installs.delete(id));
-		installs.set(id, install);
-		await install;
+		return false;
 	}
+};
+
+/** An update can bring a new engine or model build; fetch it instead of failing the job. */
+const ensureInstalled = async (tools: Tools, id: string) => {
+	if (isInstalled(tools, id)) return;
+	const install =
+		installs.get(id) ?? tools.installTracked(id).finally(() => installs.delete(id));
+	installs.set(id, install);
+	await install;
+};
+
+/** The English model built for CPUs is twice as fast there, but only worth its download without a GPU. */
+const CPU_MODEL = "speech-en-cpu";
+let cpuModelDownload: Promise<void> | undefined;
+const quitting = new AbortController();
+
+/** Which model to load. The CPU one downloads in the background while the standard one does the work. */
+const modelFor = async (tools: Tools, language: string, gpu: boolean) => {
+	// Arabic is an optional download, so a missing Arabic model stays the user's choice.
+	if (language !== "en") return `speech-${language}`;
+	if (!gpu) {
+		if (isInstalled(tools, CPU_MODEL)) return CPU_MODEL;
+		cpuModelDownload ??= tools
+			.installTracked(CPU_MODEL, quitting.signal)
+			.catch((error) => console.error(`No CPU speech model: ${String(error)}`));
+	}
+	await ensureInstalled(tools, "speech-en");
+	return "speech-en";
+};
+
+/** GPU memory in MB for the longest chunk, in seconds. Shorter chunks need less but give less context. */
+const GPU_CHUNKS = [
+	{ seconds: 24, vram: 1750 },
+	{ seconds: 16, vram: 1350 },
+	{ seconds: 8, vram: 1000 },
+	{ seconds: 5, vram: 600 },
+];
+/** Room for one hardware video encode beside speech. */
+const ENCODE_VRAM = 200;
+
+const gpuChunk = ({ vramLimit }: Performance) =>
+	GPU_CHUNKS.find(({ vram }) => !vramLimit || vram + ENCODE_VRAM <= vramLimit * 1024) ??
+	GPU_CHUNKS.at(-1)!;
+
+/** Only the English model has a build that GPUs run well. */
+const usesGPU = ({ hardwareAcceleration }: Performance, language: string) =>
+	hardwareAcceleration && trustGPU && language === "en";
+
+export const longestChunk = (settings: Performance, language: string) =>
+	usesGPU(settings, language) ? gpuChunk(settings).seconds : GPU_CHUNKS[0]!.seconds;
+
+const speechCost = (settings: Performance, gpu: boolean): Cost => {
+	if (!gpu) return { ram: 1000, vram: 0 };
+	// Apple silicon has one pool of memory, so the GPU's share counts as RAM there.
+	if (process.platform === "darwin") return { ram: 750, vram: 0 };
+	return { ram: 550, vram: gpuChunk(settings).vram };
 };
 
 export type Decode = (
@@ -168,49 +234,69 @@ export type Decode = (
 	signal: AbortSignal,
 ) => Promise<SpeechResult>;
 
-/** Decodes one chunk on the shared recognizer for that language, starting it when needed. */
-export const decodeSpeech: Decode = async (tools, language, span, signal) => {
-	const model = `speech-${language}`;
-	// Arabic is an optional download, so a missing Arabic model stays the user's choice.
-	if (language === "en") await ensureInstalled(tools, model);
-	const modelDir = dirname(tools.path(model));
-	await ensureInstalled(tools, "onnxruntime");
-	let recognizer = recognizers.get(modelDir);
-	if (!recognizer?.alive) {
-		const releaseModel = tools.use(model);
-		let releaseEngine: (() => void) | undefined;
-		const release = () => {
-			releaseEngine?.();
-			releaseModel();
-		};
-		try {
-			releaseEngine = tools.use("onnxruntime");
-			const started = new Recognizer(
-				[
-					process.execPath,
-					ENTRY,
-					tools.path("onnxruntime"),
-					modelDir,
-					String(THREADS),
-					trustGPU ? "gpu" : "cpu",
-				],
-				() => {
-					if (recognizers.get(modelDir) === started) recognizers.delete(modelDir);
-					release();
-				},
-				trustGPU,
-			);
-			recognizer = started;
-		} catch (error) {
+/** Starts a recognizer once there is room for its model, holding the tools it uses until it closes. */
+const start = async (tools: Tools, model: string, args: string[], cost: Cost) => {
+	let recognizer: Recognizer | undefined;
+	const held = [
+		await reserve(tools.store, { ...cost, giveUp: () => recognizer?.stopIfIdle() }),
+	];
+	const release = () => {
+		for (const free of held) free();
+	};
+	try {
+		held.push(tools.use(model), tools.use("onnxruntime"));
+		const started = new Recognizer([process.execPath, ENTRY, ...args], () => {
+			open.delete(started);
 			release();
-			throw error;
-		}
-		recognizers.set(modelDir, recognizer);
+		});
+		recognizer = started;
+		open.add(started);
+		return started;
+	} catch (error) {
+		release();
+		throw error;
+	}
+};
+
+/** Decodes one chunk on the shared recognizer for these settings, starting it when needed. */
+export const decodeSpeech: Decode = async (tools, language, span, signal) => {
+	const settings = performanceOf(tools.store);
+	const gpu = usesGPU(settings, language);
+	const model = await modelFor(tools, language, gpu);
+	await ensureInstalled(tools, "onnxruntime");
+	const args = [
+		tools.path("onnxruntime"),
+		dirname(tools.path(model)),
+		String(settings.throttled ? THROTTLED_THREADS : THREADS),
+		gpu ? "gpu" : "cpu",
+		settings.throttled ? "rest" : "",
+	];
+	// A changed setting starts a new recognizer; the old one stops by itself once it is idle.
+	const key = args.join("\n");
+	let starting = recognizers.get(key);
+	if (!starting) {
+		starting = start(tools, model, args, speechCost(settings, gpu));
+		recognizers.set(key, starting);
+	}
+	const forget = () => {
+		if (recognizers.get(key) === starting) recognizers.delete(key);
+	};
+	let recognizer: Recognizer;
+	try {
+		recognizer = await abortable(starting, signal);
+	} catch (error) {
+		if (!signal.aborted) forget();
+		throw error;
+	}
+	if (!recognizer.alive) {
+		forget();
+		return decodeSpeech(tools, language, span, signal);
 	}
 	try {
 		return await recognizer.decode(span, signal);
 	} catch (error) {
-		if (!recognizer.onGPU || !recognizer.crashed) throw error;
+		if (!gpu || !recognizer.crashed) throw error;
+		console.error(`GPU speech failed, using the CPU: ${String(error)}`);
 		trustGPU = false;
 		return decodeSpeech(tools, language, span, signal);
 	}
@@ -218,7 +304,8 @@ export const decodeSpeech: Decode = async (tools, language, span, signal) => {
 
 /** Stops every recognizer and waits for it to let go of its files. */
 export const stopRecognizers = async () => {
-	const open = [...recognizers.values()];
-	for (const recognizer of open) recognizer.stop();
-	await Promise.all(open.map((recognizer) => recognizer.closed));
+	quitting.abort();
+	const running = [...open];
+	for (const recognizer of running) recognizer.stop();
+	await Promise.all([cpuModelDownload, ...running.map(({ closed }) => closed)]);
 };

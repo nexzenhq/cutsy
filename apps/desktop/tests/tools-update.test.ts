@@ -47,6 +47,11 @@ test("An app update keeps the installed tools working, then replaces them", asyn
 		await after.refresh();
 		expect(read(after, "ffmpeg")).toBe("new");
 		expect(read(after, "ffprobe")).toBe("new");
+		// The app was killed while it installed something.
+		mkdirSync(join(root, "data/tools/ffprobe.lock"));
+		await expect(after.install("ffprobe")).rejects.toThrow("already installing");
+		after.clearLocks();
+		await after.install("ffprobe");
 	} finally {
 		store.close();
 		rmSync(root, { recursive: true, force: true });

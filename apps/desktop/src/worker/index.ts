@@ -8,6 +8,7 @@ import { Tools, loadManifest } from "../bun/backend/tools";
 import { Pipeline } from "../bun/backend/pipeline";
 import { LoadMonitor, canAdmit } from "../bun/backend/load";
 import { stopRecognizers } from "../bun/backend/recognizer";
+import { background, performanceOf } from "../bun/backend/resources";
 import { isActive } from "../bun/backend/util";
 import type { Job } from "../shared/model";
 const root = process.env.CUTSY_DATA,
@@ -78,6 +79,7 @@ const launch = (job: Job) => {
 	active.set(job.id, { controller, task, kind: job.kind });
 };
 while (!quitting) {
+	background.on = performanceOf(store).throttled;
 	if (!watchTask && !store.get("paused", false))
 		watchTask = watch
 			.tick(watchController.signal)

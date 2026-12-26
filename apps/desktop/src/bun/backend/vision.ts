@@ -1,4 +1,5 @@
 import { run } from "./process";
+import { yieldToOtherApps } from "./resources";
 import type { Tools } from "./tools";
 import { argv } from "./util";
 
@@ -45,6 +46,7 @@ export const openFaceDetector = (
 		stderr: "ignore",
 		windowsHide: true,
 	});
+	yieldToOtherApps(proc.pid);
 	const handleAbort = () => proc.kill();
 	signal?.addEventListener("abort", handleAbort, { once: true });
 	const reader = proc.stdout.getReader();
@@ -109,6 +111,7 @@ export const readFrames = async function* (
 		],
 		{ stdout: "pipe", stderr: "ignore", windowsHide: true },
 	);
+	yieldToOtherApps(proc.pid);
 	const handleAbort = () => proc.kill();
 	signal.addEventListener("abort", handleAbort, { once: true });
 	const size = width * height * 3;

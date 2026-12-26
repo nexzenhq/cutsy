@@ -6,7 +6,13 @@ import {
 	type ReleaseChannel,
 } from "../../shared/release";
 import { useState } from "react";
-import type { Action, InstallState, Snapshot } from "../../shared/model";
+import {
+	isOptionalTool,
+	type Action,
+	type InstallState,
+	type Snapshot,
+} from "../../shared/model";
+import { performanceSchema, RAM_LIMIT, VRAM_LIMIT } from "../../shared/performance";
 import type { MaintenanceRequest } from "../../shared/maintenance";
 import { api } from "../lib/api";
 import { errorText, navigate, startSetup, toast, tryAct, useRoute } from "../lib/store";
@@ -34,6 +40,7 @@ import { DEFAULT_TRANSLUCENCY, opacityFor } from "../app/theme";
 
 const sections = [
 	["speech", "Speech models", "Local transcription", "chat"],
+	["performance", "Performance", "Speed, memory and GPU", "bolt"],
 	["storage", "Storage", "Files and video tools", "folder"],
 	["updates", "Updates", "Version, channel and bugs", "down"],
 	["app", "App", "About Cutsy", "settings"],
@@ -62,8 +69,10 @@ const useMaintenance = () => {
 	return { busy, handleRequest };
 };
 
+const CPU_MODEL = "speech-en-cpu";
 const TOOL_NAMES: Record<string, string> = {
 	"speech-en": "English",
+	[CPU_MODEL]: "English for CPU",
 	"speech-ar": "Arabic",
 	ffmpeg: "FFmpeg",
 	ffprobe: "FFprobe",
@@ -111,8 +120,10 @@ export const Tools = ({
 		if (
 			action.type === "removeTool" &&
 			!(await ask(
-				"Remove Arabic speech model?",
-				"Download it again before transcribing Arabic videos.",
+				`Remove the ${TOOL_NAMES[action.id]} speech model?`,
+				action.id === "speech-ar"
+					? "Download it again before transcribing Arabic videos."
+					: "Cutsy will be about half as fast when it runs on the CPU.",
 				"Remove",
 				true,
 			))
@@ -157,22 +168,20 @@ export const Tools = ({
 												? "Installed"
 												: "Not installed"}
 									</Pill>
-									{(id === "speech-ar" || id === "speech-en") &&
-										(!ready || id === "speech-ar") &&
-										!active && (
-											<Button
-												size="sm"
-												disabled={!!busy}
-												onClick={() =>
-													handleTools(id, {
-														type: ready ? "removeTool" : "installSpeech",
-														id,
-													})
-												}
-											>
-												{ready ? "Remove" : install ? "Retry" : "Download"}
-											</Button>
-										)}
+									{(isOptionalTool(id) || (id === "speech-en" && !ready)) && !active && (
+										<Button
+											size="sm"
+											disabled={!!busy}
+											onClick={() =>
+												handleTools(id, {
+													type: ready ? "removeTool" : "installSpeech",
+													id,
+												})
+											}
+										>
+											{ready ? "Remove" : install ? "Retry" : "Download"}
+										</Button>
+									)}
 								</>
 							)}
 						</div>
@@ -186,7 +195,7 @@ export const Tools = ({
 					variant="primary"
 					disabled={
 						!!busy ||
-						Object.entries(tools).every(([id, ready]) => ready || id === "speech-ar")
+						Object.entries(tools).every(([id, ready]) => ready || isOptionalTool(id))
 					}
 					onClick={() => handleTools("all", { type: "setupTools" })}
 				>
@@ -561,6 +570,146 @@ const Appearance = ({ settings }: { settings: Snapshot["settings"] }) => {
 	);
 };
 
+/* A slider whose right end means no limit, saved as 0. */
+const LimitRow = ({
+	label,
+	limit: { min, max, step },
+	value,
+	onSave,
+}: {
+	label: string;
+	limit: typeof RAM_LIMIT;
+	value: number;
+	onSave: (gigabytes: number) => void;
+}) => {
+	const none = max + step;
+	const [draft, setDraft] = useState(value || none);
+	const handleCommit = (next: number) => onSave(next > max ? 0 : next);
+	const handleReset = () => {
+		setDraft(none);
+		handleCommit(none);
+	};
+	return (
+		<SliderRow
+			label={label}
+			min={min}
+			max={none}
+			step={step}
+			value={draft}
+			text={draft > max ? "No limit" : `${draft} GB`}
+			onChange={setDraft}
+			onCommit={handleCommit}
+			onReset={draft > max ? undefined : handleReset}
+		/>
+	);
+};
+
+const FULL_SPEED = { throttled: false, ramLimit: 0, vramLimit: 0 };
+
+const Performance = ({ data }: { data: Snapshot }) => {
+	const current = performanceSchema.parse(data.settings);
+	const { hardwareAcceleration, throttled, ramLimit, vramLimit } = current;
+	const install = data.installs[CPU_MODEL];
+	const hasCPUModel = data.tools[CPU_MODEL];
+	// Apple silicon shares one pool of memory, so the RAM limit covers the GPU there.
+	const hasVRAMLimit = hardwareAcceleration && !IS_MAC;
+	const slowedBy = [
+		throttled && "throttled mode",
+		ramLimit && "the RAM limit",
+		hasVRAMLimit && vramLimit && "the VRAM limit",
+	].filter(Boolean);
+	const handleSave = (settings: Partial<typeof current>) =>
+		tryAct({ type: "saveSettings", settings });
+	const handleAcceleration = async (on: boolean) => {
+		const { ok } = await handleSave({ hardwareAcceleration: on });
+		if (ok && !on && !hasCPUModel) await tryAct({ type: "installSpeech", id: CPU_MODEL });
+	};
+	return (
+		<>
+			<Toggle
+				label="Hardware acceleration"
+				help="Use your graphics card for speech and video. Turn it off to run everything on the CPU, which is slower. The first time, that downloads a 460 MB speech model."
+				checked={hardwareAcceleration}
+				onChange={handleAcceleration}
+			/>
+			{!hardwareAcceleration && install && !hasCPUModel && (
+				<InstallStatus install={install} />
+			)}
+			<section
+				aria-labelledby="background-use"
+				className="grid gap-5 border-t border-line pt-5"
+			>
+				<div>
+					<h3 id="background-use" className="font-semibold">
+						Use less of this computer
+					</h3>
+					<p className="text-xs text-dim">
+						For when you want to game, edit or browse while Cutsy works.
+					</p>
+				</div>
+				<div
+					role="note"
+					className="flex gap-3 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm"
+				>
+					<Icon name="warn" className="mt-0.5 size-5 flex-none text-warn" />
+					<div className="grid gap-1">
+						<b className="font-semibold text-warn">
+							{slowedBy.length
+								? "Your clips are taking longer"
+								: "These make your clips take longer"}
+						</b>
+						<p>
+							{slowedBy.length
+								? `Slowed down by ${new Intl.ListFormat("en").format(slowedBy as string[])}.`
+								: "Cutsy finishes later when it is throttled or short on memory."}
+						</p>
+						{/* Measured on a mid-range Windows PC with a 30 minute video: 1.5x and 2.1x. */}
+						<p>
+							Expect throttled mode to take about{" "}
+							{hardwareAcceleration ? "1.5 times" : "twice"} as long.
+						</p>
+						{slowedBy.length > 0 && (
+							<Button
+								size="sm"
+								className="mt-1 w-fit"
+								onClick={() => handleSave(FULL_SPEED)}
+							>
+								Back to full speed
+							</Button>
+						)}
+					</div>
+				</div>
+				<Toggle
+					label="Throttled mode"
+					help="Works in the background: renders one clip at a time, rests the graphics card half of the time and lets other apps go first."
+					checked={throttled}
+					onChange={(on) => handleSave({ throttled: on })}
+				/>
+				<LimitRow
+					key={`ram-${ramLimit}`}
+					label="RAM limit"
+					limit={RAM_LIMIT}
+					value={ramLimit}
+					onSave={(gigabytes) => handleSave({ ramLimit: gigabytes })}
+				/>
+				{hasVRAMLimit && (
+					<LimitRow
+						key={`vram-${vramLimit}`}
+						label="VRAM limit"
+						limit={VRAM_LIMIT}
+						value={vramLimit}
+						onSave={(gigabytes) => handleSave({ vramLimit: gigabytes })}
+					/>
+				)}
+				<p className="text-xs text-dim">
+					Cutsy plans its work to stay under these limits. Very large videos can still go
+					over.
+				</p>
+			</section>
+		</>
+	);
+};
+
 export const Settings = ({ data }: { data: Snapshot }) => {
 	const route = useRoute();
 	const [tab, label] = sections.find(([id]) => id === route.tab) ?? sections[0];
@@ -592,6 +741,7 @@ export const Settings = ({ data }: { data: Snapshot }) => {
 			<Card className="grid min-w-0 gap-5 p-6">
 				<h2 className="text-lg font-semibold">{label}</h2>
 				{tab === "speech" && <Tools data={data} speech />}
+				{tab === "performance" && <Performance data={data} />}
 				{tab === "storage" && <Storage data={data} />}
 				{tab === "updates" && <Updates />}
 				{tab === "appearance" && <Appearance settings={data.settings} />}

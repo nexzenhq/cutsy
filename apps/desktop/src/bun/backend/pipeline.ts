@@ -5,7 +5,6 @@ import { Templates } from "./templates";
 import {
 	TranscriptSource,
 	absolutePick,
-	abortable,
 	abortableWait,
 	prepare,
 	relativeWords,
@@ -23,13 +22,14 @@ import { Store } from "./store";
 import { AIClient } from "./ai";
 import { Media, motionMap, rejectStatic, staticRanges } from "./media";
 import { Speech } from "./speech";
-import { Renderer, wordsInRange } from "./render";
+import { Renderer, renderCost, wordsInRange } from "./render";
+import { hasRoom, performanceOf } from "./resources";
 import { WordTiming } from "./ai/timing";
 import { findClips } from "./brain";
 import { detect } from "./games";
 import { apply as applyHashtags } from "./hashtags";
 import type { Tools } from "./tools";
-import { existingFile } from "./util";
+import { abortable, existingFile } from "./util";
 
 const isRendered = (clip: Clip) =>
 	clip.state === "succeeded" &&
@@ -459,12 +459,16 @@ export class Pipeline {
 			`${job.title}: ${made} clips`,
 		);
 	}
+	private clipLimit = () => (performanceOf(this.store).throttled ? 1 : this.clipWorkers);
+	private cost = () => renderCost(performanceOf(this.store));
 	private async exclusive(
 		clip: Clip,
 		signal: AbortSignal,
 		work: (signal: AbortSignal) => Promise<void>,
 	) {
-		while (this.activeClips >= this.clipWorkers) await abortableWait(100, signal);
+		// Waiting for memory happens here, before the clip's time limit starts counting.
+		while (this.activeClips >= this.clipLimit() || !hasRoom(this.store, this.cost()))
+			await abortableWait(100, signal);
 		signal.throwIfAborted();
 		this.activeClips++;
 		const owner = crypto.randomUUID();

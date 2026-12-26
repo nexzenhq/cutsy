@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { Snapshot } from "../../shared/model";
+import { isOptionalTool, type Snapshot } from "../../shared/model";
 import { act, navigate, setShell, tryAct } from "../lib/store";
 import { NewStreamerForm } from "../app/NewStreamer";
 import { Button, Icon, type IconName } from "../ui/kit";
@@ -115,7 +115,7 @@ export const Setup = ({ data }: { data: Snapshot }) => {
 	const handleNext = () => setStep(STEPS[index + 1]?.id ?? "done");
 	const handleBack = () => setStep(STEPS[index - 1]?.id ?? "welcome");
 	const toolsReady = Object.entries(data.tools).every(
-		([id, ready]) => ready || id === "speech-ar",
+		([id, ready]) => ready || isOptionalTool(id),
 	);
 	const handleTour = async () => {
 		await finish();

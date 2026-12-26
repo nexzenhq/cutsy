@@ -175,22 +175,16 @@ export const loadParakeet = async (
 		});
 		return session;
 	};
-	const openOnCPU = () =>
-		open(files.encoder, { executionProviders: ["cpu"], intraOpNumThreads: threads });
-	const openOnGPU = () =>
-		open(files.encoder, {
-			// Chunk lengths vary, so buffers kept for reuse would rarely fit and double GPU memory.
-			executionProviders: [{ name: "webgpu", storageBufferCacheMode: "lazyRelease" }],
-			intraOpNumThreads: 1,
-		});
-	let onGPU = gpu;
-	let encoder = gpu
-		? await openOnGPU().catch((error: unknown) => {
-				console.error(`GPU unavailable, using the CPU: ${String(error)}`);
-				onGPU = false;
-				return openOnCPU();
-			})
-		: await openOnCPU();
+	const encoder = await open(
+		files.encoder,
+		gpu
+			? {
+					// Chunk lengths vary, so buffers kept for reuse would rarely fit and double GPU memory.
+					executionProviders: [{ name: "webgpu", storageBufferCacheMode: "lazyRelease" }],
+					intraOpNumThreads: 1,
+				}
+			: { executionProviders: ["cpu"], intraOpNumThreads: threads },
+	);
 	const small = { executionProviders: ["cpu"], intraOpNumThreads: 1 };
 	const decoder = await open(files.decoder, small);
 	const joiner = await open(files.joiner, small);
@@ -213,20 +207,6 @@ export const loadParakeet = async (
 		const [, width, stride] = output!.dims as [number, number, number];
 		return { values, width, stride, steps: Number((steps!.data as BigInt64Array)[0]) };
 	};
-	/** A driver can fail long after it loaded, so a GPU error moves the rest of the job to the CPU. */
-	const encodeSafely = async (pcm: Int16Array) => {
-		try {
-			return encode(pcm);
-		} catch (error) {
-			if (!onGPU) throw error;
-			console.error(`GPU failed, using the CPU: ${String(error)}`);
-			onGPU = false;
-			encoder.dispose();
-			encoder = await openOnCPU();
-			return encode(pcm);
-		}
-	};
-
 	const one = new Tensor("int32", [1], [1]);
 	const predict = (token: number, hidden: Tensor, cell: Tensor) => {
 		const target = new Tensor("int32", [token], [1, 1]);
@@ -239,7 +219,7 @@ export const loadParakeet = async (
 	const start = predict(blank, zeros(), zeros());
 
 	return async (pcm: Int16Array) => {
-		const { values, width, stride, steps } = await encodeSafely(pcm);
+		const { values, width, stride, steps } = encode(pcm);
 		const tokens: string[] = [];
 		const timestamps: number[] = [];
 		const frame = new Float32Array(width);

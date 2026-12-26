@@ -22,10 +22,14 @@ const media = {
 	},
 } as unknown as Media;
 
+const tools = {
+	store: { get: <T>(_key: string, fallback: T) => fallback },
+} as unknown as Tools;
+
 const transcribe = async (decode: Decode, progress: number[] = []) => {
 	const folder = await mkdtemp(join(tmpdir(), "cutsy-speech-"));
 	try {
-		const words = await new Speech({} as Tools, media, decode).transcribe(
+		const words = await new Speech(tools, media, decode).transcribe(
 			"/in.mp4",
 			folder,
 			SECONDS,

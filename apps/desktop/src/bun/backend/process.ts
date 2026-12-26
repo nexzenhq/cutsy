@@ -1,5 +1,6 @@
 import { mkdirSync, openSync, closeSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
+import { yieldToOtherApps } from "./resources";
 export const run = async (
 	command: string[],
 	options: {
@@ -24,6 +25,7 @@ export const run = async (
 		windowsHide: true,
 		env: isWin ? process.env : { ...process.env, LC_ALL: "en_US.UTF-8" },
 	});
+	yieldToOtherApps(proc.pid);
 	let fd: number | undefined;
 	if (options.log) {
 		mkdirSync(dirname(options.log), { recursive: true });

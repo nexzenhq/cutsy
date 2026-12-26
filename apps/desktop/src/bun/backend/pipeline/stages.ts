@@ -61,23 +61,6 @@ const clipWindow = (
 	};
 };
 
-export const abortable = async <T>(
-	pending: Promise<T>,
-	signal: AbortSignal,
-): Promise<T> => {
-	signal.throwIfAborted();
-	const aborted = Promise.withResolvers<never>();
-	const onAbort = () => aborted.reject(signal.reason);
-	signal.addEventListener("abort", onAbort, { once: true });
-	try {
-		const value = await Promise.race([pending, aborted.promise]);
-		signal.throwIfAborted();
-		return value;
-	} finally {
-		signal.removeEventListener("abort", onAbort);
-	}
-};
-
 export const sourceRange = (options: Options, duration: number) => {
 	const start = Math.trunc((options.rangeStart ?? 0) * 16000) / 16000;
 	const end = Math.min(

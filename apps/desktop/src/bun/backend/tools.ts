@@ -136,6 +136,17 @@ export class Tools {
 				rmSync(join(this.dir(), name), { recursive: true, force: true });
 	}
 
+	/**
+	 * Drops install locks left by an app that was killed or lost power halfway, which would block that
+	 * tool forever. Call it before anything can install.
+	 */
+	clearLocks() {
+		if (!existsSync(this.dir())) return;
+		for (const name of readdirSync(this.dir()))
+			if (name.endsWith(".lock"))
+				rmSync(join(this.dir(), name), { recursive: true, force: true });
+	}
+
 	remove(id: string) {
 		const release = this.lock(id);
 		try {

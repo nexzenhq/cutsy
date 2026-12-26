@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { decodeSpeech } from "./recognizer";
+import { decodeSpeech, longestChunk } from "./recognizer";
+import { performanceOf } from "./resources";
 import type { AudioSpan, Decode, SpeechResult } from "./recognizer";
 import type { Media } from "./media";
 import type { Tools } from "./tools";
@@ -113,8 +114,8 @@ export const readPCM16 = (buffer: ArrayBuffer): Int16Array => {
 export const quietChunks = (
 	frames: readonly number[],
 	samples: number,
-	lo = 12,
-	hi = 24,
+	lo: number,
+	hi: number,
 ): [number, number][] => {
 	if (!frames.length) return [];
 	const chunks: [number, number][] = [];
@@ -221,7 +222,13 @@ export class Speech {
 		signal.throwIfAborted();
 		const file = join(folder, `speech-${crypto.randomUUID()}.pcm`);
 		const chunks: { offset: number; boundary: number; span: AudioSpan | null }[] = [];
-		for (const [a, b] of quietChunks(analysis.frames, analysis.samples)) {
+		const longest = longestChunk(performanceOf(this.tools.store), spoken);
+		for (const [a, b] of quietChunks(
+			analysis.frames,
+			analysis.samples,
+			longest / 2,
+			longest,
+		)) {
 			if (startAt + b / RATE <= resumeAt) continue;
 			const offset = Math.max(startAt + a / RATE, resumeAt);
 			const boundary = Math.min(endAt, startAt + b / RATE);

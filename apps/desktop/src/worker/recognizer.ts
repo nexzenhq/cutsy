@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { DecodeAnswer, DecodeRequest } from "../bun/backend/recognizer";
 import { loadParakeet } from "./parakeet";
 
-const [library, modelDir, threads, device] = process.argv.slice(2);
+const [library, modelDir, threads, device, pace] = process.argv.slice(2);
 if (!library || !modelDir) throw new Error("The recognizer needs a library and a model");
 const names = await readdir(modelDir);
 const model = (part: string) => {
@@ -18,6 +18,8 @@ const model = (part: string) => {
 	return join(modelDir, name);
 };
 const encoder = model("encoder");
+// GPUs run 4-bit weights natively; 8-bit ones would bounce between GPU and CPU.
+const gpu = device === "gpu" && encoder.endsWith(".int4.onnx");
 const decode = await loadParakeet(
 	library,
 	{
@@ -26,8 +28,7 @@ const decode = await loadParakeet(
 		joiner: model("joiner"),
 		tokens: model("tokens"),
 	},
-	// GPUs run 4-bit weights natively; 8-bit ones would bounce between GPU and CPU.
-	{ gpu: device === "gpu" && encoder.endsWith(".int4.onnx"), threads: Number(threads) },
+	{ gpu, threads: Number(threads) },
 );
 
 const answer = async ({
@@ -40,13 +41,18 @@ const answer = async ({
 		const audio = Bun.file(file).slice(start * 2, (start + samples) * 2);
 		return { id, result: await decode(new Int16Array(await audio.arrayBuffer())) };
 	} catch (error) {
+		// A driver can fail long after it loaded. Exiting makes the worker carry on with the CPU.
+		if (gpu) throw error;
 		return { id, error: String(error) };
 	}
 };
 for await (const line of console) {
 	if (!line) continue; // Closing the pipe yields one last empty line.
+	const began = performance.now();
 	process.stdout.write(
 		`${JSON.stringify(await answer(JSON.parse(line) as DecodeRequest))}\n`,
 	);
+	// Throttled: rest as long as the chunk took, so the GPU is free half of the time.
+	if (pace === "rest") await Bun.sleep(performance.now() - began);
 }
 process.exit(0);

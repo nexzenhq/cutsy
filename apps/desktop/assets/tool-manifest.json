@@ -131,6 +131,16 @@
 		"source": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2"
 	},
 	{
+		"id": "speech-en-cpu",
+		"version": "parakeet-tdt-v2-int8-1",
+		"url": "https://github.com/nexzenhq/cutsy/releases/download/tools/parakeet-tdt-0.6b-v2-int8.tar.zst",
+		"sha256": "bfed22a08e2686c163d13de2028c1d8c2749f6096f0c1562426963fba5bc60ac",
+		"archive": "tar.zst",
+		"entry": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/tokens.txt",
+		"license": "CC-BY-4.0",
+		"source": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2"
+	},
+	{
 		"id": "speech-ar",
 		"version": "fastconformer-int8-3ae1fba",
 		"url": "https://huggingface.co/darkid/cutsy-arabic-speech/resolve/8b378f0a391941ea4caa72009ccd87896cf66766/sherpa-onnx-nemo-fastconformer-ar-int8.tar.bz2",
