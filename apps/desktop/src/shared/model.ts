@@ -205,6 +205,11 @@ export const importPreviewSchema = z.object({
 export type ImportPreview = z.infer<typeof importPreviewSchema>;
 // Import ranges are validated together after resolving inherited fields in Jobs.options.
 const importFields = z.object(optionsSchema.shape);
+/** Downloads that setup skips, because most people never need them. */
+export const OPTIONAL_TOOLS = ["speech-ar", "speech-en-cpu"] as const;
+export const isOptionalTool = (id: string): id is (typeof OPTIONAL_TOOLS)[number] =>
+	OPTIONAL_TOOLS.some((optional) => optional === id);
+
 export const actionSchema = z.discriminatedUnion("type", [
 	z.object({
 		type: z.literal("batchDelete"),
@@ -260,7 +265,10 @@ export const actionSchema = z.discriminatedUnion("type", [
 			})
 			.optional(),
 	}),
-	z.object({ type: z.literal("installSpeech"), id: z.enum(["speech-en", "speech-ar"]) }),
+	z.object({
+		type: z.literal("installSpeech"),
+		id: z.enum(["speech-en", ...OPTIONAL_TOOLS]),
+	}),
 	z.object({ type: z.literal("removeTool"), id: z.string() }),
 	z.object({
 		type: z.literal("saveSettings"),

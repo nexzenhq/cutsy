@@ -167,6 +167,11 @@ test("AppService validates settings and friendly redacts machine paths", async (
 			service.action({ type: "saveSettings", settings: { sidebarWidth } });
 		expect((await width(300)).ok).toBe(true);
 		expect((await width(20)).ok).toBe(false);
+		const limit = (ramLimit: unknown) =>
+			service.action({ type: "saveSettings", settings: { ramLimit } });
+		expect((await limit(4)).ok).toBe(true);
+		expect((await limit(0)).ok).toBe(true);
+		expect((await limit(0.5)).ok).toBe(false);
 		expect(
 			friendly(new Error("ERROR: [yt] Failed at /Users/alice/secret/file.mp4")),
 		).toBe("Failed at [file]");

@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { z } from "zod";
 import { campaignRequestSchema, type CampaignResult } from "../../shared/campaigns";
 import type { ClipDescriptionRequest } from "../../shared/clip-description";
 import { creatorRequestSchema, type CreatorResult } from "../../shared/creators";
@@ -8,10 +9,12 @@ import type { JobResponse } from "../../shared/jobs";
 import {
 	SIDEBAR_WIDTH,
 	actionSchema,
+	isOptionalTool,
 	type Action,
 	type ActionResult,
 	type Snapshot,
 } from "../../shared/model";
+import { performanceSchema } from "../../shared/performance";
 import { profileRequestSchema, type ProfileResult } from "../../shared/profiles";
 import type { AppRPC } from "../../shared/rpc";
 import { AIClient } from "./ai";
@@ -47,10 +50,11 @@ export interface NativeServices {
 	openPath(path: string): void;
 }
 
+const performanceShape: Record<string, z.ZodType> = performanceSchema.shape;
 const ALLOWED_SETTINGS = new Set(
-	"theme setupDone notifications keepAwake reduceTransparency alwaysTransparent translucency skipStatic sidebarCollapsed sidebarWidth paused publicUrl googleClientId instagramClientId tiktokClientId dayLimit gapMinutes autoUpdate language".split(
-		" ",
-	),
+	"theme setupDone notifications keepAwake reduceTransparency alwaysTransparent translucency skipStatic sidebarCollapsed sidebarWidth paused publicUrl googleClientId instagramClientId tiktokClientId dayLimit gapMinutes autoUpdate language"
+		.split(" ")
+		.concat(Object.keys(performanceShape)),
 );
 
 export class AppService {
@@ -380,6 +384,7 @@ export class AppService {
 			case "saveSettings": {
 				for (const [key, value] of Object.entries(action.settings)) {
 					if (!ALLOWED_SETTINGS.has(key)) throw new Error(`Unknown setting: ${key}`);
+					performanceShape[key]?.parse(value);
 					if (
 						[
 							"skipStatic",
@@ -437,7 +442,7 @@ export class AppService {
 				// Keep going past a failure so every tool shows its own result and cause.
 				let failed = 0;
 				for (const artifact of this.tools.artifacts) {
-					if (artifact.id === "speech-ar" || this.tools.status()[artifact.id]) continue;
+					if (isOptionalTool(artifact.id) || this.tools.status()[artifact.id]) continue;
 					this.store.event("Installing tool", artifact.id);
 					await this.tools.installTracked(artifact.id).catch(() => failed++);
 				}
@@ -490,6 +495,7 @@ export const startRuntime = async (opts: {
 
 	const manifest = join(opts.assetsDir, "tool-manifest.json");
 	const tools = new Tools(store, await loadManifest(manifest));
+	tools.clearLocks();
 	const service = new AppService(store, tools, opts.native);
 	const media = startAssetServer(store);
 	const handlers: RPCHandlers = {

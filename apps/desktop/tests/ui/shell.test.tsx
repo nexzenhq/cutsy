@@ -610,6 +610,44 @@ test("first launch runs setup, finishing lands on Home and it can be run again",
 	await screen.findByRole("heading", { name: "Home" });
 });
 
+test("performance settings warn about slower clips and go back to full speed", async () => {
+	navigate({ view: "settings", tab: "performance" });
+	const { rerender } = render(<Settings data={data} />);
+	expect(screen.getByRole("note").textContent).toContain("take longer");
+	expect(screen.queryByRole("button", { name: "Back to full speed" })).toBeNull();
+	await userEvent.click(screen.getByRole("switch", { name: /Throttled mode/ }));
+	expect(mocks.action).toHaveBeenLastCalledWith({
+		type: "saveSettings",
+		settings: { throttled: true },
+	});
+	rerender(
+		<Settings
+			data={{ ...data, settings: { throttled: true, ramLimit: 2, vramLimit: 0 } }}
+		/>,
+	);
+	expect(screen.getByRole("note").textContent).toContain(
+		"throttled mode and the RAM limit",
+	);
+	await userEvent.click(screen.getByRole("button", { name: "Back to full speed" }));
+	expect(mocks.action).toHaveBeenLastCalledWith({
+		type: "saveSettings",
+		settings: { throttled: false, ramLimit: 0, vramLimit: 0 },
+	});
+});
+
+test("turning hardware acceleration off fetches the CPU speech model once", async () => {
+	navigate({ view: "settings", tab: "performance" });
+	const { rerender } = render(<Settings data={data} />);
+	const installs = () =>
+		mocks.action.mock.calls.filter(([action]) => action.type === "installSpeech");
+	mocks.action.mockClear();
+	await userEvent.click(screen.getByRole("switch", { name: /Hardware acceleration/ }));
+	await waitFor(() => expect(installs()).toHaveLength(1));
+	rerender(<Settings data={{ ...data, tools: { "speech-en-cpu": true } }} />);
+	await userEvent.click(screen.getByRole("switch", { name: /Hardware acceleration/ }));
+	expect(installs()).toHaveLength(1);
+});
+
 test("tool installs show download progress and the cause of a failure", () => {
 	render(
 		<Tools

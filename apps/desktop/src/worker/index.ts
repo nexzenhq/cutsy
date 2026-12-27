@@ -7,6 +7,9 @@ import { Store } from "../bun/backend/store";
 import { Tools, loadManifest } from "../bun/backend/tools";
 import { Pipeline } from "../bun/backend/pipeline";
 import { LoadMonitor, canAdmit } from "../bun/backend/load";
+import { stopRecognizers } from "../bun/backend/recognizer";
+import { background, performanceOf } from "../bun/backend/resources";
+import { isActive } from "../bun/backend/util";
 import type { Job } from "../shared/model";
 const root = process.env.CUTSY_DATA,
 	manifest = process.env.CUTSY_MANIFEST;
@@ -14,6 +17,9 @@ if (!root || !manifest)
 	throw new Error("Worker requires explicit workspace and pinned manifest");
 const store = new Store(root),
 	tools = new Tools(store, await loadManifest(manifest));
+// Only this process uses tools under a lease, so any found now belong to a worker that was killed.
+tools.clearLeftovers();
+if (!store.jobs().some(isActive)) void tools.refresh();
 const load = new LoadMonitor(root);
 const configuredWorkers = Number(process.env.CUTSY_JOB_WORKERS);
 const maxWorkers =
@@ -73,6 +79,7 @@ const launch = (job: Job) => {
 	active.set(job.id, { controller, task, kind: job.kind });
 };
 while (!quitting) {
+	background.on = performanceOf(store).throttled;
 	if (!watchTask && !store.get("paused", false))
 		watchTask = watch
 			.tick(watchController.signal)
@@ -110,4 +117,5 @@ while (!quitting) {
 }
 await Promise.allSettled([...active.values()].map((item) => item.task));
 await watchTask;
+await stopRecognizers();
 store.close();

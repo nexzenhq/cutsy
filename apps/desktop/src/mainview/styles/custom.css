@@ -79,10 +79,12 @@
 	--color-scrim: var(--scrim);
 	--color-bad: var(--bad);
 	--animate-rise: rise 0.25s ease both;
-	--animate-pulse-dot: pulse-dot 1.3s ease-in-out infinite;
+	/* Endless animations move in steps. Each frame redraws the whole translucent window, so a smooth
+	   one costs almost half a CPU core on a high refresh rate screen, even for a tiny dot. */
+	--animate-pulse-dot: pulse-dot 1.3s steps(4) infinite;
 	/* Waits a moment first, so something that loads at once never flashes a placeholder. */
 	--animate-shimmer:
-		appear 0.2s ease-out 0.1s backwards, shimmer 1.4s ease-in-out 0.3s infinite;
+		appear 0.2s ease-out 0.1s backwards, shimmer 1.4s steps(4) 0.3s infinite;
 	/* A 0.4s spring with a slight bounce. */
 	--ease-glide: linear(
 		0,
@@ -103,7 +105,7 @@
 		1.003,
 		1
 	);
-	--animate-spin-slow: spin 0.9s linear infinite;
+	--animate-spin-slow: spin 0.9s steps(12) infinite;
 }
 
 @keyframes rise {
@@ -282,6 +284,10 @@ body {
 	to {
 		opacity: 1;
 	}
+}
+/* Nothing pulses while another app is in front. Set in lib/store.ts. */
+:root[data-away] :is(.animate-pulse-dot, .animate-shimmer) {
+	animation-play-state: paused;
 }
 @media (prefers-reduced-motion: reduce) {
 	*,

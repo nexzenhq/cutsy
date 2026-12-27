@@ -43,7 +43,7 @@ test("Speech PCM framing, quiet chunking, WAV decoding, and word timing", () => 
 	expect(levels.result()).toHaveLength(1);
 
 	const silence = Array.from({ length: 600 }, (_, i) => (i === 300 ? 0.001 : 0.2));
-	const chunks = quietChunks(silence, 600 * 800);
+	const chunks = quietChunks(silence, 600 * 800, 12, 24);
 	expect(chunks.length).toBeGreaterThan(1);
 	expect(chunks.at(-1)?.[1]).toBe(600 * 800);
 
