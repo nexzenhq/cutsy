@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
 	mediaUrl: vi.fn(async () => ""),
 	thumbnailUrl: vi.fn(async () => ""),
 	maintenance: vi.fn(),
+	openExternal: vi.fn(async () => {}),
 }));
 vi.mock("../../src/mainview/lib/api", () => ({
 	api: { ...mocks, ready: vi.fn(async () => {}), onChanged: () => () => {} },
@@ -275,6 +276,68 @@ test("trim keeps the current look and submits corrected transcript words", async
 		id: "clip",
 		changes: { start: 0, end: 7.5, hook: "Watch", words: [{ w: "herd", s: 1, e: 2 }] },
 	});
+});
+test("changing clip style sends templateId and refreshes video URLs per rendered revision", async () => {
+	const state = clipFixture();
+	state.clips[0]!.style.look = BUILTIN_TEMPLATES[0]!.look;
+	mocks.snapshot.mockImplementation(async () => structuredClone(state));
+	mocks.templateCatalog.mockResolvedValueOnce({
+		own: [],
+		builtin: BUILTIN_TEMPLATES,
+		default: BUILTIN_TEMPLATES[0]!.id,
+	} as unknown as undefined);
+	mocks.mediaUrl.mockResolvedValue("http://127.0.0.1:4321/clip/clip?cap=secret");
+	mocks.jobs.mockClear();
+	dropResource("snapshot:templates");
+	dropResource("clip:clip:1");
+	dropResource("clip:clip:2");
+	await refreshSnapshot();
+	openClip("clip");
+	const { container, rerender } = render(
+		<>
+			<ClipTile clip={state.clips[0]!} selected={false} />
+			<ClipDialog />
+		</>,
+	);
+	await waitFor(() =>
+		expect(container.querySelector("video")?.getAttribute("src")).toBe(
+			"http://127.0.0.1:4321/clip/clip?cap=secret&v=1",
+		),
+	);
+	await userEvent.click(screen.getByRole("combobox", { name: "Style" }));
+	await userEvent.click(await screen.findByRole("option", { name: "Hype" }));
+	await userEvent.click(screen.getByRole("button", { name: "Make again" }));
+	expect(mocks.jobs).toHaveBeenCalledWith({
+		type: "render",
+		id: "clip",
+		changes: { start: 0, end: 7, hook: "Watch", templateId: "b-hype" },
+	});
+	state.clips[0] = {
+		...state.clips[0]!,
+		revision: 2,
+		renderedRevision: 2,
+		style: { ...state.clips[0]!.style, look: BUILTIN_TEMPLATES[1]!.look },
+	};
+	await refreshSnapshot();
+	rerender(
+		<>
+			<ClipTile clip={state.clips[0]!} selected={false} />
+			<ClipDialog />
+		</>,
+	);
+	await waitFor(() => {
+		const srcs = Array.from(document.querySelectorAll("video")).map((v) =>
+			v.getAttribute("src"),
+		);
+		expect(srcs).toEqual([
+			"http://127.0.0.1:4321/clip/clip?cap=secret&v=2",
+			"http://127.0.0.1:4321/clip/clip?cap=secret&v=2",
+		]);
+	});
+	mocks.mediaUrl.mockResolvedValue("");
+	dropResource("snapshot:templates");
+	dropResource("clip:clip:1");
+	dropResource("clip:clip:2");
 });
 test("switching streamers excludes hidden clips from batch actions", async () => {
 	openClip(null);
@@ -677,4 +740,27 @@ test("tool installs show download progress and the cause of a failure", () => {
 		"Couldn't install: getaddrinfo ENOTFOUND github.com",
 	);
 	expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+});
+
+test("external links open through the native browser bridge instead of navigating the webview", async () => {
+	mocks.openExternal.mockClear();
+	navigate({ view: "home" });
+	setup();
+	await screen.findByRole("button", { name: "Menu" });
+	await userEvent.click(screen.getByRole("button", { name: "Menu" }));
+	const docs = await screen.findByRole("link", { name: "Docs" });
+	const click = createEvent.click(docs, { button: 0 });
+	fireEvent(docs, click);
+	expect(click.defaultPrevented).toBe(true);
+	expect(mocks.openExternal).toHaveBeenCalledWith(docs.getAttribute("href"));
+
+	const bad = document.createElement("a");
+	bad.href = "javascript:alert(1)";
+	bad.target = "_blank";
+	document.body.append(bad);
+	const badClick = createEvent.click(bad, { button: 0 });
+	fireEvent(bad, badClick);
+	bad.remove();
+	expect(badClick.defaultPrevented).toBe(true);
+	expect(mocks.openExternal).toHaveBeenCalledTimes(1);
 });

@@ -7,7 +7,7 @@ import Electrobun, {
 	Utils,
 } from "electrobun/main";
 import { join, resolve } from "node:path";
-import type { AppRPC, ExitReason } from "../shared/rpc";
+import { externalUrl, type AppRPC, type ExitReason } from "../shared/rpc";
 import { startRuntime } from "./backend/service";
 import {
 	ChannelSwitch,
@@ -53,6 +53,11 @@ const { root, store, service, handlers, worker, watchChanges, stopServices } =
 		},
 	});
 
+const openExternal = (raw: unknown) => {
+	const url = typeof raw === "string" ? externalUrl(raw) : null;
+	if (url) Utils.openExternal(url);
+};
+
 let uiReady = false;
 let confirmNativeBoot: (() => Promise<void>) | undefined;
 const rpc = BrowserView.defineRPC<AppRPC>({
@@ -65,6 +70,7 @@ const rpc = BrowserView.defineRPC<AppRPC>({
 				void confirmNativeBoot?.().catch(() => {});
 				window.show();
 			},
+			openExternal: (url) => openExternal(url),
 			windowControl: (control) => {
 				if (control === "minimize") return window.minimize();
 				if (control === "close") return window.close();
@@ -214,6 +220,11 @@ if (!isMac) {
 		if (!shuttingDown) void shutdown();
 	});
 }
+Electrobun.events.on(`new-window-open-${window.webviewId}`, (event: unknown) => {
+	const detail = (event as { data?: { detail?: string | { url?: string } } }).data
+		?.detail;
+	openExternal(typeof detail === "string" ? detail : detail?.url);
+});
 Electrobun.events.on("reopen", () => {
 	window.show();
 	window.activate();

@@ -18,10 +18,12 @@ import {
 	type View,
 } from "../lib/store";
 import { DOCS_URL, WHATS_NEW_URL } from "../../shared/release";
+import { externalUrl } from "../../shared/rpc";
+import { api } from "../lib/api";
 import { toggleSidebar } from "./Sidebar";
 
-/* Opens a page in the default browser, the same way a target="_blank" link does. */
-const openExternal = (url: string) => window.open(url, "_blank", "noreferrer");
+/* Opens a page in the default browser via the native host inside Electrobun. */
+const openExternal = (url: string) => void api.openExternal(url);
 
 export type ShellCommand = {
 	id: string;
@@ -141,11 +143,35 @@ export const useShellShortcuts = () => {
 		};
 		const handleShell = (event: Event) =>
 			runCommand((event as CustomEvent<string>).detail);
+		const handleLinkClick = (event: MouseEvent) => {
+			if (event.defaultPrevented || event.metaKey || event.ctrlKey) return;
+			if (event.type === "click" && event.button !== 0) return;
+			if (event.type === "auxclick" && event.button !== 1) return;
+			const target =
+				event.target instanceof Element
+					? event.target
+					: (event.target as Node | null)?.parentElement;
+			const anchor = target?.closest<HTMLAnchorElement>("a[href]");
+			if (!anchor || anchor.hasAttribute("download")) return;
+			const url = externalUrl(anchor.href);
+			if (!url) {
+				if (anchor.target === "_blank") event.preventDefault();
+				return;
+			}
+			if (anchor.target !== "_blank" && new URL(url).origin === window.location.origin)
+				return;
+			event.preventDefault();
+			openExternal(url);
+		};
 		window.addEventListener("keydown", handleKeyDown);
 		window.addEventListener("cutsy-shell", handleShell);
+		document.addEventListener("click", handleLinkClick);
+		document.addEventListener("auxclick", handleLinkClick);
 		return () => {
 			window.removeEventListener("keydown", handleKeyDown);
 			window.removeEventListener("cutsy-shell", handleShell);
+			document.removeEventListener("click", handleLinkClick);
+			document.removeEventListener("auxclick", handleLinkClick);
 		};
 	}, []);
 	useSyncExternalStore(

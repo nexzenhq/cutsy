@@ -2,6 +2,17 @@ import type { TemplateCatalog } from "./templates";
 import type { RPCSchema } from "electrobun/view";
 import type { Action, ActionResult, Snapshot } from "./model";
 export type ExitReason = "quit" | "update";
+
+/** Allows only http(s) URLs before handing a link to the OS default browser. */
+export const externalUrl = (raw: string): string | null => {
+	try {
+		const url = new URL(raw);
+		return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : null;
+	} catch {
+		return null;
+	}
+};
+
 export type AppRPC = {
 	bun: RPCSchema<{
 		requests: {
@@ -53,6 +64,7 @@ export type AppRPC = {
 		/* windowControl drives the custom title bar buttons on Windows and Linux, where the native bar is hidden. */
 		messages: {
 			ready: undefined;
+			openExternal: string;
 			windowControl: "minimize" | "toggleMaximize" | "close";
 		};
 	}>;

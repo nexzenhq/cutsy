@@ -91,6 +91,26 @@ test("Jobs text updates, remake revisions, public sanitization, and delete guard
 		expect(textRes.clip.title).toBe("New title");
 		expect(textRes.clip.hashtags).toEqual(["clutch", "clips"]);
 
+		const longHook = "A".repeat(80);
+		const renderRes = jobs.handle({
+			type: "render",
+			id: clip.id,
+			changes: {
+				hook: longHook,
+				start: clip.start,
+				end: clip.end,
+				templateId: "b-hype",
+			},
+		}) as { clip: Clip };
+		expect(renderRes.clip.revision).toBe(2);
+		expect(renderRes.clip.state).toBe("queued");
+		expect(renderRes.clip.hook).toBe(longHook);
+		expect(renderRes.clip.style.look).toEqual(templates.get("b-hype")!.look);
+		expect(renderRes.clip.draft).toBeUndefined();
+		const renderJob = store.jobs().find((j) => j.kind === "render");
+		expect(renderJob?.checkpoint.clipId).toBe(clip.id);
+		store.patchJob(renderJob!.id, { state: "succeeded" });
+
 		const pubClip = publicClip(textRes.clip);
 		expect(pubClip.file).toBe(clip.id);
 		expect(pubClip.retainedSource).toBeUndefined();
