@@ -10,7 +10,7 @@ export const textChangesSchema = z.object({
 export const renderChangesSchema = z.object({
 	start: z.number().finite().nonnegative().optional(),
 	end: z.number().finite().positive().optional(),
-	hook: z.string().max(60).optional(),
+	hook: z.string().max(120).optional(),
 	title: z.string().max(100).optional(),
 	description: z.string().max(2000).optional(),
 	hashtags: z.array(z.string()).max(30).optional(),

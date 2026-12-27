@@ -1,0 +1,36 @@
+---
+interface Props {
+	cutsy: number;
+	peakcut: number;
+	/* The value that fills the full width. */
+	max: number;
+	format: (value: number) => string;
+}
+
+const { cutsy, peakcut, max, format } = Astro.props;
+const rows = [
+	{ name: "Cutsy", value: cutsy, bar: "bg-brand", text: "font-bold" },
+	{ name: "PeakCut", value: peakcut, bar: "bg-white/25", text: "text-white/80" },
+];
+/* Room after the longest bar for its label. */
+const labelWidth = `${format(max).length + 1}ch`;
+---
+
+<dl class="mt-3 grid gap-2 text-sm sm:text-base">
+	{rows.map(({ name, value, bar, text }) => (
+		<div class:list={["grid grid-cols-[4.5rem_1fr] items-center gap-2", text]}>
+			<dt>{name}</dt>
+			<dd
+				class="flex items-center gap-3 whitespace-nowrap tabular-nums"
+				style={`padding-right:${labelWidth}`}
+			>
+				<span
+					aria-hidden="true"
+					class:list={["h-5 flex-none rounded-r", bar]}
+					style={`width:${(value / max) * 100}%`}
+				/>
+				{format(value)}
+			</dd>
+		</div>
+	))}
+</dl>

@@ -7,10 +7,14 @@ import { Icon, IconButton } from "../../ui/kit";
 import { clipPostText, formatLength } from "../../app/format";
 import type { Clip } from "../../../shared/model";
 
-export const useClipUrl = (clip: Clip) =>
-	useLive(clip.file ? `clip:${clip.id}:${clip.renderedRevision}` : null, () =>
+export const useClipUrl = (clip: Clip) => {
+	const url = useLive(clip.file ? `clip:${clip.id}:${clip.renderedRevision}` : null, () =>
 		api.mediaUrl(clip.id),
 	).data;
+	return url
+		? `${url}${url.includes("?") ? "&" : "?"}v=${clip.renderedRevision}`
+		: undefined;
+};
 
 export const useJobThumb = (jobId: string) => {
 	const job = useSnapshot()?.jobs.find((item) => item.id === jobId);
@@ -72,6 +76,7 @@ export const ClipTile = ({
 			>
 				{done && url ? (
 					<video
+						key={clip.renderedRevision}
 						src={url}
 						poster={thumb}
 						onLoadedMetadata={({ currentTarget }) => {
