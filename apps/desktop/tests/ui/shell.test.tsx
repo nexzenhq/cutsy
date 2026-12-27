@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
 	mediaUrl: vi.fn(async () => ""),
 	thumbnailUrl: vi.fn(async () => ""),
 	maintenance: vi.fn(),
+	openExternal: vi.fn(async () => {}),
 }));
 vi.mock("../../src/mainview/lib/api", () => ({
 	api: { ...mocks, ready: vi.fn(async () => {}), onChanged: () => () => {} },
@@ -739,4 +740,27 @@ test("tool installs show download progress and the cause of a failure", () => {
 		"Couldn't install: getaddrinfo ENOTFOUND github.com",
 	);
 	expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+});
+
+test("external links open through the native browser bridge instead of navigating the webview", async () => {
+	mocks.openExternal.mockClear();
+	navigate({ view: "home" });
+	setup();
+	await screen.findByRole("button", { name: "Menu" });
+	await userEvent.click(screen.getByRole("button", { name: "Menu" }));
+	const docs = await screen.findByRole("link", { name: "Docs" });
+	const click = createEvent.click(docs, { button: 0 });
+	fireEvent(docs, click);
+	expect(click.defaultPrevented).toBe(true);
+	expect(mocks.openExternal).toHaveBeenCalledWith(docs.getAttribute("href"));
+
+	const bad = document.createElement("a");
+	bad.href = "javascript:alert(1)";
+	bad.target = "_blank";
+	document.body.append(bad);
+	const badClick = createEvent.click(bad, { button: 0 });
+	fireEvent(bad, badClick);
+	bad.remove();
+	expect(badClick.defaultPrevented).toBe(true);
+	expect(mocks.openExternal).toHaveBeenCalledTimes(1);
 });

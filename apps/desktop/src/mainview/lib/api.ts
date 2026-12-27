@@ -1,5 +1,5 @@
 import { flushEditor, resumeEditor } from "./editor-save";
-import type { AppRPC } from "../../shared/rpc";
+import { externalUrl, type AppRPC } from "../../shared/rpc";
 import type { Action, Snapshot } from "../../shared/model";
 import type { Electroview as ElectroviewClass } from "electrobun/view";
 import type { CampaignRequest, CampaignResultMap } from "../../shared/campaigns";
@@ -117,6 +117,15 @@ export const api = {
 			return;
 		}
 		(await rpc()).send.ready(undefined);
+	},
+	openExternal: async (raw: string) => {
+		const url = externalUrl(raw);
+		if (!url) return;
+		if (!inElectrobun()) {
+			window.open(url, "_blank", "noreferrer");
+			return;
+		}
+		(await rpc()).send.openExternal(url);
 	},
 	windowControl: async (control: "minimize" | "toggleMaximize" | "close") => {
 		if (!useDevBridge()) (await rpc()).send.windowControl(control);
