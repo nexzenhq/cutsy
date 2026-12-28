@@ -27,6 +27,10 @@ on:
         type: choice
         options: [patch, minor, major]
         default: patch
+      macos_stage_id:
+        description: Draft release ID containing locally built macos-arm64 artifacts
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -44,7 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: read
+      contents: write
     outputs:
       release: ${{ steps.plan.outputs.release }}
       channel: ${{ steps.plan.outputs.channel }}
@@ -52,6 +56,8 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       tag: ${{ steps.plan.outputs.tag }}
       env: ${{ steps.plan.outputs.env }}
+      targets: ${{ steps.plan.outputs.targets }}
+      macos_stage_id: ${{ steps.plan.outputs.macos_stage_id }}
     steps:
       - name: Check branch
         if: github.event_name == 'workflow_dispatch' && github.ref_name != 'main'
@@ -67,6 +73,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel || 'nightly' }}
           BUMP: ${{ inputs.bump }}
+          MACOS_STAGE_ID: ${{ inputs.macos_stage_id }}
           SCHEDULED: ${{ github.event_name == 'schedule' }}
         run: |
           # Prints nothing when the lookup fails; gh writes a 404's error body to stdout.
@@ -126,12 +133,62 @@ jobs:
               *) next="$major.$minor.$((patch + 1))" ;;
             esac
           fi
-          printf 'release=true\nchannel=%s\nref=%s\n' "$CHANNEL" "$ref" >> "$GITHUB_OUTPUT"
           if [ "$CHANNEL" = stable ]; then
-            printf 'version=%s\ntag=v%s\nenv=stable\n' "$next" "$next" >> "$GITHUB_OUTPUT"
+            version="$next"
+            tag="v$next"
+            env="stable"
           else
-            printf 'version=%s-nightly.%s\ntag=nightly\nenv=canary\n' "$next" "$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+            version="${next}-nightly.${GITHUB_RUN_NUMBER}"
+            tag="nightly"
+            env="canary"
           fi
+
+          targets='[{"os":"macos-latest","target":"macos-arm64"},{"os":"windows-latest","target":"win-x64"}]'
+          stage_id=""
+          if [ -n "$MACOS_STAGE_ID" ]; then
+            if ! [[ "$MACOS_STAGE_ID" =~ ^[0-9]+$ ]]; then
+              echo "::error::Invalid macos_stage_id: $MACOS_STAGE_ID"
+              exit 1
+            fi
+            stage=$(gh api "repos/$GITHUB_REPOSITORY/releases/$MACOS_STAGE_ID")
+            if [ "$(jq -r '.draft' <<< "$stage")" != "true" ]; then
+              echo "::error::Staged release $MACOS_STAGE_ID must be a draft release."
+              exit 1
+            fi
+            if [ "$(jq -r '.target_commitish' <<< "$stage")" != "$ref" ]; then
+              echo "::error::Staged macOS build commit does not match $ref."
+              exit 1
+            fi
+            manifest_id=$(jq -r '.assets[] | select(.name == "macos-stage.json") | .id' <<< "$stage")
+            if [ -z "$manifest_id" ]; then
+              echo "::error::Staged release $MACOS_STAGE_ID is missing macos-stage.json."
+              exit 1
+            fi
+            manifest=$(gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$manifest_id")
+            if [ "$(jq -r '.channel' <<< "$manifest")" != "$CHANNEL" ] || [ "$(jq -r '.ref' <<< "$manifest")" != "$ref" ]; then
+              echo "::error::Staged macOS manifest does not match $CHANNEL @ $ref."
+              exit 1
+            fi
+            staged_version=$(jq -r '.version' <<< "$manifest")
+            if [ "$CHANNEL" = stable ]; then
+              if [ "$staged_version" != "$version" ]; then
+                echo "::error::Staged macOS version $staged_version does not match expected $version."
+                exit 1
+              fi
+            else
+              next_re=${next//./\\.}
+              if ! [[ "$staged_version" =~ ^${next_re}-nightly\.[0-9]+$ ]]; then
+                echo "::error::Staged nightly version $staged_version does not match ${next}-nightly.<n>."
+                exit 1
+              fi
+              version="$staged_version"
+            fi
+            targets='[{"os":"windows-latest","target":"win-x64"}]'
+            stage_id="$MACOS_STAGE_ID"
+          fi
+
+          printf 'release=true\nchannel=%s\nref=%s\nversion=%s\ntag=%s\nenv=%s\ntargets=%s\nmacos_stage_id=%s\n' \
+            "$CHANNEL" "$ref" "$version" "$tag" "$env" "$targets" "$stage_id" >> "$GITHUB_OUTPUT"
 
   # Runs beside the builds instead of gating them; publish waits for both.
   verify:
@@ -158,11 +215,8 @@ jobs:
       fail-fast: false
       matrix:
         # No Intel Mac target: assets/tool-manifest.json has no darwin-x64 tools yet.
-        include:
-          - os: macos-latest
-            target: macos-arm64
-          - os: windows-latest
-            target: win-x64
+        # Local Mac builds omit macos-arm64 here and upload their artifacts via macos_stage_id.
+        include: ${{ fromJSON(needs.plan.outputs.targets) }}
     runs-on: ${{ matrix.os }}
     # Counts from job start, so time spent waiting for a macOS runner is not included.
     timeout-minutes: 30
@@ -223,12 +277,41 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       TAG: ${{ needs.plan.outputs.tag }}
       REF: ${{ needs.plan.outputs.ref }}
+      MACOS_STAGE_ID: ${{ needs.plan.outputs.macos_stage_id }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: cutsy-*
           path: artifacts
           merge-multiple: true
+      - name: Fetch staged macOS artifacts
+        if: needs.plan.outputs.macos_stage_id != ''
+        run: |
+          stage_dir=$(mktemp -d)
+          stage=$(gh api "repos/$GH_REPO/releases/$MACOS_STAGE_ID")
+          manifest_id=$(jq -r '.assets[] | select(.name == "macos-stage.json") | .id' <<< "$stage")
+          gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$manifest_id" > "$stage_dir/macos-stage.json"
+          if [ "$(jq -r '.ref' "$stage_dir/macos-stage.json")" != "$REF" ] || [ "$(jq -r '.version' "$stage_dir/macos-stage.json")" != "$VERSION" ]; then
+            echo "::error::Staged macOS manifest mismatch during publish."
+            exit 1
+          fi
+          while IFS= read -r name; do
+            case "$name" in
+              ""|*/*|*..*) echo "::error::Invalid staged asset name: $name"; exit 1 ;;
+            esac
+            asset_id=$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .id' <<< "$stage")
+            if [ -z "$asset_id" ]; then
+              echo "::error::Missing staged asset: $name"
+              exit 1
+            fi
+            gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$asset_id" > "artifacts/$name"
+          done < <(jq -r '.files | keys[]' "$stage_dir/macos-stage.json")
+          jq -r '.files | to_entries[] | "\(.value)  artifacts/\(.key)"' "$stage_dir/macos-stage.json" > "$stage_dir/files.sha256"
+          if [ ! -s "$stage_dir/files.sha256" ]; then
+            echo "::error::Staged macOS build has no artifacts."
+            exit 1
+          fi
+          sha256sum -c "$stage_dir/files.sha256"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: artifacts/*
@@ -251,3 +334,6 @@ jobs:
           find artifacts -type f ! -name '*-update.json' -print0 | xargs -0 gh release upload nightly --clobber
           gh release upload nightly artifacts/*-update.json --clobber
           gh release edit nightly --notes "Cutsy $VERSION built from $REF."
+      - name: Delete staged macOS draft
+        if: needs.plan.outputs.macos_stage_id != ''
+        run: gh api -X DELETE "repos/$GH_REPO/releases/$MACOS_STAGE_ID" > /dev/null
