@@ -48,6 +48,7 @@ The rest of this document is meant to help you navigate the codebase and make ch
 - Both channels release from `main`; there is no release branch. Day-to-day work happens on `dev` and lands on `main` through PRs.
 - Nightlies ship automatically: an hourly schedule builds `origin/main` when it has new commits and the last nightly is 6+ hours old. `bun run release:nightly` ships one now.
 - `bun run release:stable [patch|minor|major]` rebuilds the exact commit the latest nightly shipped, so stable only ships what nightly users already ran.
+- Pass `--local-mac` to either command (`bun run release:nightly --local-mac`) to build `macos-arm64` locally on Apple Silicon, stage it in a draft GitHub release, and skip GitHub's slow macOS runner queue while CI still verifies, builds Windows, attests, and publishes both together.
 - Both only trigger CI. The release runs `verify` beside the builds and publishes only if both pass. Only release when the developer asks.
 
 ## Pull requests
